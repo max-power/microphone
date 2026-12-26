@@ -1,4 +1,4 @@
-# Microphone
+# 🎙️ Microphone
 
 `microphone` is a small Ruby gem for recording and streaming audio from a Mac's microphones. It wraps ffmpeg's `avfoundation` input and has no gem dependencies.
 
