@@ -113,27 +113,69 @@ class TestMicrophone < Minitest::Test
   end
 
   def test_stream_raises_when_ffmpeg_fails
-    capture_subprocess_io do
-      assert_raises(Microphone::Error) { @unplugged.stream { } }
-    end
+    error = assert_raises(Microphone::Error) { @unplugged.stream { } }
+    assert_match "No such file", error.message
+  end
+
+  def test_failed_recording_keeps_raising
+    recording = @microphone.record(path("memo.wav"))
+    Process.kill :KILL, recording.instance_variable_get(:@ffmpeg).pid
+
+    2.times { assert_raises(Microphone::Error) { recording.stop } }
+    assert_raises(Microphone::Error) { recording.wait }
+  end
+
+  def test_exit_finishes_every_recording_left_running
+    script = <<~SCRIPT
+      require "microphone"
+      ARGV.each { |file| Microphone.default.record(file) }
+      sleep 1
+    SCRIPT
+    files = [ path("one.m4a"), path("two.m4a") ]
+
+    assert system(RbConfig.ruby, "-I", File.expand_path("../lib", __dir__), "-e", script, *files)
+    files.each { |file| assert_operator duration_of(file), :>, 0.7 }
+  end
+
+  def test_only_one_exit_hook_and_finished_recordings_are_released
+    hooks = 0
+    counter = TracePoint.new(:c_call) { |call| hooks += 1 if call.method_id == :at_exit }
+
+    recordings = counter.enable { 2.times.map { @microphone.record(path("memo.wav"), duration: 0.3) } }
+
+    assert_equal 0, hooks
+    assert_empty Microphone::Recording.active & recordings
+  end
+
+  def test_one_failure_does_not_leave_other_recordings_running
+    failing, working = @microphone.record(path("one.wav")), @microphone.record(path("two.wav"))
+    Process.kill :KILL, failing.instance_variable_get(:@ffmpeg).pid
+
+    assert_raises(Microphone::Error) { Microphone::Recording.stop_all }
+    refute working.recording?
   end
 
   private
-    def with_external_encoding(encoding)
-      original, verbose = Encoding.default_external, $VERBOSE
-      $VERBOSE = nil # Ruby warns about changing the default
-      Encoding.default_external = encoding
-      yield
-    ensure
-      Encoding.default_external = original
-      $VERBOSE = verbose
-    end
 
-    def path(name)
-      File.join(@dir, name)
-    end
+  def with_external_encoding(encoding)
+    original, verbose = Encoding.default_external, $VERBOSE
+    $VERBOSE = nil # Ruby warns about changing the default
+    Encoding.default_external = encoding
+    yield
+  ensure
+    Encoding.default_external = original
+    $VERBOSE = verbose
+  end
 
-    def seconds(recording)
-      IO.popen([ "ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", recording.path ], &:read).to_f
-    end
+  def path(name)
+    File.join(@dir, name)
+  end
+
+  def seconds(recording)
+    duration_of recording.path
+  end
+
+  def duration_of(file)
+    IO.popen([ "ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file ], &:read).to_f
+  end
 end

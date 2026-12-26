@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require_relative "microphone/version"
+require_relative "microphone/ffmpeg"
+require_relative "microphone/recording"
 
 # Records from a Mac's microphones through ffmpeg's avfoundation input.
 #
@@ -19,15 +21,13 @@ require_relative "microphone/version"
 class Microphone
   Error = Class.new(StandardError)
 
-  FFMPEG = %w[ ffmpeg -hide_banner -loglevel error ]
-
   attr_reader :name
 
   class << self
     def all
       device_listing.lines
         .drop_while { |line| !line.include?("AVFoundation audio devices:") }.drop(1)
-        .filter_map { |line| new($2, device: $1) if line =~ /\[(\d+)\] (.+)$/ }
+        .filter_map { |line| new($2, device: $1) if line =~ /\[(\d+)\] (.+?)(?:\s+\[uid:.*\])?$/ } # Newer ffmpeg adds a uid
     end
 
     def default
@@ -40,10 +40,11 @@ class Microphone
     end
 
     private
-      # ffmpeg always exits non-zero here, since listing devices opens no input.
-      def device_listing
-        IO.popen([ "ffmpeg", "-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", "", err: %i[ child out ] ], external_encoding: Encoding::UTF_8, &:read).scrub
-      end
+
+    # ffmpeg always exits non-zero here, since listing devices opens no input.
+    def device_listing
+      FFmpeg.popen("-f", "avfoundation", "-list_devices", "true", "-i", "", loglevel: "info", err: %i[ child out ], &:read).scrub
+    end
   end
 
   def initialize(name, device:)
@@ -71,7 +72,13 @@ class Microphone
   def stream(rate: 16_000, interval: 0.1)
     chunk_size = (rate * interval).round * 2
 
-    IO.popen([ *FFMPEG, "-nostdin", *input, "-ac", "1", "-ar", rate.to_s, "-f", "s16le", "-flush_packets", "1", "pipe:1" ], "rb") do |io|
+    # ffmpeg's complaints get their own pipe, kept apart from the audio.
+    log, err = IO.pipe(Encoding::UTF_8)
+    errors = Thread.new { log.read }
+
+    FFmpeg.popen("-nostdin", *input, "-ac", "1", "-ar", rate.to_s, "-f", "s16le", "-flush_packets", "1", "pipe:1", encoding: Encoding::BINARY, err: err) do |io|
+      err.close
+
       while chunk = io.read(chunk_size)
         yield chunk
       end
@@ -79,83 +86,19 @@ class Microphone
       Process.kill :KILL, io.pid unless io.eof? # Caller broke out early
     end
 
-    raise Error, "ffmpeg stopped streaming from #{name}" unless $?.success?
+    unless $?.success?
+      message = errors.value.scrub.strip
+      raise Error, message.empty? ? "ffmpeg stopped streaming from #{name}" : message
+    end
+  ensure
+    err&.close
+    errors&.join
+    log&.close
   end
 
   private
-    def input
-      [ "-f", "avfoundation", "-i", ":#{@device}" ]
-    end
 
-  class Recording
-    attr_reader :path
-
-    # Returns once audio is flowing, so nothing said afterwards is clipped.
-    def initialize(path, input:, rate:, duration: nil)
-      @path = File.expand_path(path)
-
-      @ffmpeg = IO.popen([ *FFMPEG, "-progress", "pipe:1", "-stats_period", "0.1", *input,
-        *([ "-t", duration.to_s ] if duration), "-ac", "1", "-ar", rate.to_s, "-y", @path, err: %i[ child out ], in: IO::NULL, pgroup: true ], external_encoding: Encoding::UTF_8)
-
-      # In its own process group ffmpeg doesn't see Ctrl-C, so we finish the
-      # file, and never leave the microphone on after Ruby exits.
-      at_exit { stop if recording? }
-
-      @started = Queue.new
-      @reader = Thread.new { read_output }
-
-      wait unless @started.pop
-    end
-
-    # Interrupts ffmpeg rather than killing it, so the file gets finalized.
-    def stop
-      if recording?
-        @interrupted = true
-        Process.kill :INT, @ffmpeg.pid
-      end
-
-      wait
-    end
-
-    def wait
-      if recording?
-        errors = @reader.value
-        @ffmpeg.close
-        raise Error, errors.empty? ? "ffmpeg failed" : errors unless finished?
-      end
-
-      path
-    end
-
-    # Plays the finished recording, and returns once it's over.
-    def play
-      raise Error, "Still recording" if recording?
-
-      system("afplay", path) or raise Error, "Couldn't play #{path}"
-      path
-    end
-
-    def recording?
-      !@ffmpeg.closed?
-    end
-
-    private
-      # ffmpeg exits with 255 after an interrupt, even though all went well.
-      def finished?
-        $?.success? || (@interrupted && $?.exitstatus == 255)
-      end
-
-      # Progress reports begin once audio is flowing. Keeps reading them so the
-      # pipe never fills up, and returns whatever else ffmpeg had to say.
-      def read_output
-        errors = @ffmpeg.each_line.reject do |line|
-          @started << true if line.start_with?("progress=") && @started.empty?
-          line.scrub.match?(/\A\w+=/)
-        end
-
-        errors.join.strip
-      ensure
-        @started.close
-      end
+  def input
+    [ "-f", "avfoundation", "-i", ":#{@device}" ]
   end
 end

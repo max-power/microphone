@@ -1,6 +1,5 @@
 class Microphone
   VERSION: String
-  FFMPEG: Array[String]
 
   class Error < StandardError
   end
@@ -17,6 +16,9 @@ class Microphone
 
   class Recording
     attr_reader path: String
+
+    def self.active: () -> Array[Recording]
+    def self.stop_all: () -> void
 
     def initialize: (String path, input: Array[String], rate: Integer, ?duration: Numeric?) -> void
     def stop: () -> String
