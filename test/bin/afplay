@@ -1,0 +1,7 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Stands in for macOS's afplay: leaves a marker instead of making noise.
+
+path = ARGV.fetch(0)
+File.exist?(path) ? File.write("#{path}.played", "") : exit(1)

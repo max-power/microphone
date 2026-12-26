@@ -1,0 +1,28 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Stands in for ffmpeg so the tests need neither a Mac nor a microphone: fakes
+# the device list, and swaps avfoundation for a tone before running real ffmpeg.
+
+args = ARGV.dup
+
+if args.include?("-list_devices")
+  warn <<~LISTING
+    [AVFoundation indev @ 0x1] AVFoundation video devices:
+    [AVFoundation indev @ 0x1] [0] FaceTime HD Camera
+    [AVFoundation indev @ 0x1] AVFoundation audio devices:
+    [AVFoundation indev @ 0x1] [0] MacBook Pro Microphone
+    [AVFoundation indev @ 0x1] [1] Kevin’s AirPods
+    [in#0 @ 0x2] Error opening input: Input/output error
+  LISTING
+  exit 1
+end
+
+format = args.index("avfoundation")
+unplugged = args[format + 2] == ":unplugged"
+args[format - 1, 4] = unplugged ? %w[ -i /nonexistent ] : %w[ -re -f lavfi -i sine=440 ]
+
+ffmpeg = ENV["PATH"].split(":").map { |dir| File.join(dir, "ffmpeg") }
+  .find { |path| File.executable?(path) && File.realpath(path) != File.realpath(__FILE__) }
+
+exec ffmpeg || abort("The tests need ffmpeg installed"), *args

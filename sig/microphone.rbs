@@ -1,0 +1,27 @@
+class Microphone
+  VERSION: String
+  FFMPEG: Array[String]
+
+  class Error < StandardError
+  end
+
+  attr_reader name: String
+
+  def self.all: () -> Array[Microphone]
+  def self.default: () -> Microphone
+  def self.find: (String name) -> Microphone
+
+  def initialize: (String name, device: String) -> void
+  def record: (String path, ?duration: Numeric?, ?rate: Integer) ?{ (Recording) -> void } -> Recording
+  def stream: (?rate: Integer, ?interval: Numeric) { (String) -> void } -> void
+
+  class Recording
+    attr_reader path: String
+
+    def initialize: (String path, input: Array[String], rate: Integer, ?duration: Numeric?) -> void
+    def stop: () -> String
+    def wait: () -> String
+    def play: () -> String
+    def recording?: () -> bool
+  end
+end
